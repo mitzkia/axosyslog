@@ -26,7 +26,6 @@ from copy import copy
 from pathlib import Path
 from subprocess import Popen
 
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
 from axosyslog_light.common.blocking import wait_until_false
 from axosyslog_light.common.blocking import wait_until_true_custom
 from axosyslog_light.syslog_ng.console_log_reader import ConsoleLogReader
@@ -72,7 +71,7 @@ class SyslogNg(object):
             teardown,
         )
 
-    def start(self, config: SyslogNgConfig, startup_timeout: float = DEFAULT_TIMEOUT) -> Popen:
+    def start(self, config: SyslogNgConfig, startup_timeout: typing.Optional[float] = None) -> Popen:
         if self._process:
             raise Exception("syslog-ng has been already started")
 
@@ -226,22 +225,34 @@ class SyslogNg(object):
         else:
             self.__validate_crash_returncode(returncode)
 
-    def __wait_for_control_socket_alive(self, timeout: float = DEFAULT_TIMEOUT) -> bool:
-        def is_alive(s: SyslogNg) -> bool:
-            if not s.is_process_running():
-                self.__validate_crash_returncode(self._process.returncode)
-                self.__error_handling("syslog-ng is not running")
-            return s._syslog_ng_ctl.is_control_socket_alive()
-        return wait_until_true_custom(is_alive, (self,), timeout=timeout)
+    def __check_process_running(self) -> None:
+        if not self.is_process_running():
+            self.__validate_crash_returncode(self._process.returncode)
+            self.__error_handling("syslog-ng is not running")
 
-    def __wait_for_start(self, startup_timeout: float) -> None:
-        # wait for start and check start result
-        if not self.__wait_for_control_socket_alive(startup_timeout):
-            self.__error_handling("Control socket not alive")
-        if not self._console_log_reader.wait_for_start_message():
+    def __wait_for_control_socket_alive(self, timeout: typing.Optional[float] = None) -> bool:
+        def is_alive() -> bool:
+            self.__check_process_running()
+            return self._syslog_ng_ctl.is_control_socket_alive()
+        return wait_until_true_custom(is_alive, timeout=timeout)
+
+    def __wait_until_ready(self, start_messages_before: int, startup_timeout: typing.Optional[float]) -> None:
+        # syslog-ng logs its start message after it initialized its configuration (the filterx JIT
+        # included) and opened its control socket. Reading the console log costs no process, so
+        # only one syslog-ng-ctl call is needed, to confirm the socket.
+        def is_started() -> bool:
+            self.__check_process_running()
+            return self._console_log_reader.count_start_messages() > start_messages_before
+
+        if not wait_until_true_custom(is_started, timeout=startup_timeout):
             self.__error_handling("Start message not arrived")
+        # Returns at once: it only moves the console log reader past a start message, as before.
+        self._console_log_reader.wait_for_start_message()
+        if not self._syslog_ng_ctl.is_control_socket_alive():
+            self.__error_handling("Control socket not alive")
 
-    def __start_syslog_ng(self, startup_timeout: float) -> None:
+    def __start_syslog_ng(self, startup_timeout: typing.Optional[float]) -> None:
+        start_messages_before = self._console_log_reader.count_start_messages()
         args = {
             "start_params": self.start_params,
             "stderr_path": self.instance_paths.get_stderr_path(),
@@ -269,7 +280,7 @@ class SyslogNg(object):
 
         if self.start_params.stderr:
             if self.start_params.preprocess_into is None and not self.start_params.syntax_only:
-                self.__wait_for_start(startup_timeout)
+                self.__wait_until_ready(start_messages_before, startup_timeout)
             else:
                 self._process.wait()
 

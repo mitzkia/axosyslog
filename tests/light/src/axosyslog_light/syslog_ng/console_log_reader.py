@@ -29,6 +29,8 @@ from axosyslog_light.common.file import open_file
 
 logger = logging.getLogger(__name__)
 
+START_MESSAGE = "syslog-ng starting up;"
+
 
 class ConsoleLogReader(object):
     def __init__(self, instance_paths, teardown):
@@ -48,8 +50,15 @@ class ConsoleLogReader(object):
                 file_obj.close()
 
     def wait_for_start_message(self):
-        syslog_ng_start_message = ["syslog-ng starting up;"]
-        return self.wait_for_messages_in_console_log(syslog_ng_start_message)
+        return self.wait_for_messages_in_console_log([START_MESSAGE])
+
+    def count_start_messages(self):
+        # Each start appends to the stderr file, so it also holds the start messages of earlier runs.
+        stderr_path = self.console_log_files["stderr"]["path"]
+        if not stderr_path.exists():
+            return 0
+        with open_file(stderr_path, "r") as stderr_file:
+            return sum(START_MESSAGE in line for line in stderr_file)
 
     def wait_for_stop_message(self):
         syslog_ng_stop_message = ["syslog-ng shutting down"]

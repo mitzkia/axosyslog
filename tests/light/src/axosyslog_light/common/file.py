@@ -22,13 +22,17 @@
 #############################################################################
 import logging
 import shutil
+import time
 from pathlib import Path
 
-from axosyslog_light.common.blocking import DEFAULT_TIMEOUT
 from axosyslog_light.common.blocking import wait_until_true
 from axosyslog_light.common.blocking import wait_until_true_custom
 
 logger = logging.getLogger(__name__)
+
+# The readers poll without a pause while the file has data. At the end of the file they sleep
+# this long, in seconds, so that a worker that waits for output does not use a CPU.
+END_OF_FILE_POLL_FREQ = 0.01
 
 
 def open_file(file_path, mode):
@@ -85,12 +89,13 @@ class File(object):
             raise Exception("File was not opened before trying to read from it.")
         return self.__opened_file.readline()
 
-    def read_full_line(self, timeout=DEFAULT_TIMEOUT):
+    def read_full_line(self, timeout=None):
         def read_full_line_segmented(f, line_segments):
             line_read = f.readline()
             if not line_read:
                 if len(line_segments) > 0:
                     # Has to be called again to collect the rest of the line
+                    time.sleep(END_OF_FILE_POLL_FREQ)
                     return False
                 # EOF reached immediately
                 return True
@@ -124,10 +129,11 @@ class File(object):
         self.write(content)
         self.close()
 
-    def wait_for_lines(self, lines, timeout=DEFAULT_TIMEOUT):
+    def wait_for_lines(self, lines, timeout=None):
         def find_lines_in_file(lines_to_find, lines_found, f):
             line_read = self.read_full_line(timeout=timeout)
             if not line_read and lines_to_find:
+                time.sleep(END_OF_FILE_POLL_FREQ)
                 return False
             for line_to_find in lines_to_find:
                 if line_to_find in line_read:
@@ -143,7 +149,7 @@ class File(object):
 
         return lines_found
 
-    def wait_for_number_of_lines(self, number_of_lines, timeout=DEFAULT_TIMEOUT):
+    def wait_for_number_of_lines(self, number_of_lines, timeout=None):
         lines = ["\n"] * number_of_lines
         try:
             return self.wait_for_lines(lines, timeout)
